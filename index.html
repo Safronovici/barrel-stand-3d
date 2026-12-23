@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:,">
+<title>Medieval Barrel Stand — 3D Viewer</title>
+<meta name="claude:search" content="Interactive 3D viewer of a medieval wooden barrel stand with two barrels and hanging tin mugs. Drag to orbit the model, scroll to zoom; the camera stops at floor level. Dark studio background with soft shadows on a fading floor. A real-time WebGL turntable-style product viewer for a 3D portfolio.">
+<style>
+  html,body{margin:0;height:100%;overflow:hidden;background:#1d1d21;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;color:#cfc9c2}
+  #bg{position:fixed;inset:0;background:linear-gradient(180deg,#1b1b1f 0%,#26252a 45%,#4a4642 78%,#6b6560 100%)}
+  canvas{position:fixed;inset:0;display:block}
+  #ui{position:fixed;left:24px;bottom:20px;pointer-events:none}
+  #ui h1{margin:0;font-size:16px;font-weight:600;letter-spacing:.02em;color:#e6e0d8}
+  #ui p{margin:4px 0 0;font-size:12px;opacity:.65}
+  #load{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:10px;font-size:13px}
+  #bar{width:220px;height:3px;background:#3a3836;border-radius:2px;overflow:hidden}
+  #bar i{display:block;height:100%;width:0;background:#c9a27a;transition:width .2s}
+</style>
+</head>
+<body>
+<div id="bg"></div>
+<div id="load"><div id="lt">Loading 3D model…</div><div id="bar"><i></i></div></div>
+<div id="ui"><h1>Medieval Barrel Stand</h1><p>Stanislav Safronovici · drag to rotate · scroll to zoom · right-drag to pan</p></div>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"}}</script>
+<script type="module">
+import * as THREE from 'three';
+import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
+import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
+
+// ---- look settings (matched to the Toolbag "v13" setup) ----
+const LOOK = {
+  exposure: 0.8,      // overall brightness (AgX tone mapping)
+  envIntensity: 0.45,  // HDRI ambient light
+  key:  {dir:[-2,225,-268],      color:0xffe6cc, intensity:2.6},  // warm main light, front-top
+  fill: {dir:[419.6,116.5,110.8], color:0xe0edff, intensity:0.9},  // cool side fill
+  rim:  {dir:[-63.8,247.5,239.5], color:0xfff7f0, intensity:1.6},  // back-top rim
+  floorColor: 0x1e1c1a,
+};
+
+const renderer = new THREE.WebGLRenderer({antialias:true, alpha:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio,2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.setClearColor(0x000000,0);
+renderer.toneMapping = THREE.AgXToneMapping;
+renderer.toneMappingExposure = LOOK.exposure;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(28, innerWidth/innerHeight, 0.05, 200);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true; controls.dampingFactor = 0.08;
+controls.minPolarAngle = 0.05;            // almost straight top view
+controls.maxPolarAngle = Math.PI/2 - 0.02; // stops at floor level
+controls.autoRotate = true; controls.autoRotateSpeed = 0.6;
+controls.addEventListener('start', ()=> controls.autoRotate = false);
+
+const manager = new THREE.LoadingManager();
+manager.onProgress = (u,l,t)=>{ const b=document.querySelector('#bar i'); if(b) b.style.width = (100*l/t)+'%'; };
+
+// HDRI stored as two PNGs (RGB mantissa + exponent) so it can be served as plain images
+async function loadEnv(){
+  const im = u => new Promise((ok,err)=>{ const i=new Image(); i.onload=()=>ok(i); i.onerror=err; i.src=u; });
+  const [a,b] = await Promise.all([im('env_rgb.png'), im('env_e.png')]);
+  const w=a.width, h=a.height, cv=document.createElement('canvas'); cv.width=w; cv.height=h;
+  const g=cv.getContext('2d',{willReadFrequently:true});
+  g.drawImage(a,0,0); const rgb=g.getImageData(0,0,w,h).data;
+  g.drawImage(b,0,0); const ex=g.getImageData(0,0,w,h).data;
+  const f=new Float32Array(w*h*4);
+  for(let y=0;y<h;y++) for(let x=0;x<w;x++){
+    const s=((h-1-y)*w+x)*4, d=(y*w+x)*4, e=ex[s];
+    const k = e ? Math.pow(2, e-136) : 0;
+    f[d]=rgb[s]*k; f[d+1]=rgb[s+1]*k; f[d+2]=rgb[s+2]*k; f[d+3]=1;
+  }
+  const t=new THREE.DataTexture(f,w,h,THREE.RGBAFormat,THREE.FloatType);
+  t.mapping=THREE.EquirectangularReflectionMapping; t.colorSpace=THREE.LinearSRGBColorSpace;
+  t.magFilter=t.minFilter=THREE.LinearFilter; t.needsUpdate=true;
+  scene.environment=t; scene.environmentIntensity=LOOK.envIntensity;
+}
+loadEnv();
+
+function addLight(cfg, target, dist, shadow){
+  const d = new THREE.Vector3(...cfg.dir).normalize();
+  const L = new THREE.DirectionalLight(cfg.color, cfg.intensity);
+  L.position.copy(target).addScaledVector(d, dist);
+  L.target.position.copy(target);
+  scene.add(L, L.target);
+  if(shadow){
+    L.castShadow = true; L.shadow.mapSize.set(4096,4096);
+    const s = 2.2; Object.assign(L.shadow.camera,{left:-s,right:s,top:s,bottom:-s,near:0.1,far:dist*2});
+    L.shadow.bias = -0.0004; L.shadow.normalBias = 0.02; L.shadow.radius = 4;
+  }
+  return L;
+}
+
+function fadeTexture(){
+  const c = document.createElement('canvas'); c.width = c.height = 512;
+  const g = c.getContext('2d'), gr = g.createRadialGradient(256,256,0,256,256,256);
+  gr.addColorStop(0,'#fff'); gr.addColorStop(0.35,'#fff'); gr.addColorStop(1,'#000');
+  g.fillStyle = gr; g.fillRect(0,0,512,512);
+  const t = new THREE.CanvasTexture(c); return t;
+}
+
+new GLTFLoader(manager).load('barrel_stand.gltf', gltf=>{
+  const model = gltf.scene;
+  model.traverse(o=>{ if(o.isMesh){ o.castShadow = true; o.receiveShadow = true;
+    const m = o.material; if(m.map) m.map.anisotropy = renderer.capabilities.getMaxAnisotropy(); } });
+  scene.add(model);
+  const box = new THREE.Box3().setFromObject(model);
+  const size = box.getSize(new THREE.Vector3()), c = box.getCenter(new THREE.Vector3());
+  const target = new THREE.Vector3(c.x, box.min.y + size.y*0.475, c.z);
+
+  addLight(LOOK.key, target, 8, true);
+  addLight(LOOK.fill, target, 8, false);
+  addLight(LOOK.rim, target, 8, false);
+
+  const floor = new THREE.Mesh(new THREE.PlaneGeometry(14,14),
+    new THREE.MeshStandardMaterial({color:LOOK.floorColor, roughness:0.85, metalness:0, alphaMap:fadeTexture(), transparent:true, depthWrite:false}));
+  floor.rotation.x = -Math.PI/2; floor.position.set(c.x, box.min.y, c.z); floor.receiveShadow = true;
+  scene.add(floor);
+
+  // hero camera (same angle as the Toolbag render)
+  const camDir = new THREE.Vector3(378, 211.8, -426.4).normalize();
+  const dist = size.y * 3.0;
+  camera.position.copy(target).addScaledVector(camDir, dist);
+  controls.target.copy(target);
+  controls.minDistance = size.y * 0.55;
+  controls.maxDistance = size.y * 5.0;
+  controls.update();
+  document.getElementById('load').remove();
+}, undefined, e=>{ document.getElementById('lt').textContent = 'Could not load the model: '+e.message; });
+
+addEventListener('resize', ()=>{ camera.aspect = innerWidth/innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
+renderer.setAnimationLoop(()=>{ controls.update(); renderer.render(scene, camera); });
+</script>
+</body>
+</html>
